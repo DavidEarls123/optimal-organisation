@@ -60,7 +60,7 @@ export function Body({ children, scrollRef, top, scrollY, onCondensed, lead, sti
    *  for a screen that only wants to know which side of it we are on. */
   onCondensed?: (past: boolean) => void;
 }) {
-  const { ref, at, keep, pad } = useKeepVisible();
+  const { ref, at, keep } = useKeepVisible();
   const hold = useCallback((node: ScrollView | null) => {
     (ref as React.MutableRefObject<ScrollView | null>).current = node;
     if (typeof scrollRef === 'function') scrollRef(node);
@@ -89,13 +89,20 @@ export function Body({ children, scrollRef, top, scrollY, onCondensed, lead, sti
       <Animated.ScrollView
         ref={hold}
         style={{ flex: 1 }}
-        // Room under the last thing on the page for the keyboard to sit in.
-        // Without it the box you are typing in is already as far up the page
-        // as the list can take it, and no amount of scrolling will lift it
-        // clear — which is a text box behind a keyboard.
-        contentContainerStyle={{ paddingBottom: 48 + pad }}
+        contentContainerStyle={{ paddingBottom: 48 }}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="interactive"
+        // iOS holds the list clear of the keyboard itself: it insets the
+        // bottom by however tall the keyboard is and brings whatever has the
+        // cursor into view, over the same frames the keyboard comes up in.
+        //
+        // Doing that from here instead meant measuring the box, working out
+        // where it ought to go and scrolling there — while the keyboard was
+        // still moving, and while the padding put in to make room was itself
+        // changing the size of the list. Two things deciding where the page
+        // should be, from readings taken at different moments, is the page
+        // jumping about and the box ending up under the keyboard anyway.
+        automaticallyAdjustKeyboardInsets
         scrollEventThrottle={16}
         // Adding a task keeps the composer open and pushes it down the page,
         // and the keyboard never moved so it never says anything. The list
@@ -279,52 +286,52 @@ export function useKeepVisible() {
    *  and read here when it is needed — which is only when the keyboard moves. */
   const at = useSharedValue(0);
   const kb = useRef(0);
-  /** The same height again, as state, because the list needs that much room
-   *  under its last line to be able to lift it clear. A ref cannot ask for a
-   *  redraw and the padding is drawn. */
-  const [pad, setPad] = useState(0);
   // Tabs stay mounted behind the one you are looking at, and the keyboard
   // shouts at all of them. Only the screen in front of you may move.
   const here = useIsFocused();
   const showing = useRef(here);
   showing.current = here;
 
+  /** Last resort, not first.
+   *
+   *  iOS keeps the box with the cursor in view by itself. This only steps in
+   *  where it cannot have: the list grew under the box — a line filed, a
+   *  composer opened — and the box, or the row of buttons under it, has ended
+   *  up behind the keyboard. It moves the page by exactly what is hidden and
+   *  no more.
+   *
+   *  It used to re-centre whatever had the cursor every time it was asked,
+   *  which meant two things deciding where the page should be: one of them
+   *  reading the keyboard mid-flight, the other being the keyboard. That is
+   *  a page that rejigs itself when you tap into it. */
   const keep = useCallback(() => {
     const node = TextInput.State.currentlyFocusedInput();
     if (!node || !kb.current || !showing.current) return;
     node.measureInWindow((_x, y, _w, h) => {
       if (!Number.isFinite(y)) return;
       const room = Dimensions.get('window').height - kb.current;
-      // Just above the keyboard rather than up in the middle of the screen: the
-      // band between the keyboard and the day you are on is where you are
-      // already looking, and there is usually a row of buttons under the field
-      // that has to stay in it too.
-      const want = Math.max(HEADER, room - h - BELOW);
-      const move = y - want;
-      if (Math.abs(move) < 12) return;
+      // What has to stay in view: the box, and the room under it a composer's
+      // own buttons live in.
+      const bottom = y + h + BELOW;
+      const hidden = bottom - room;
+      if (hidden < 12) return;
+      // And never so far that the box goes off the top instead.
+      const move = Math.min(hidden, Math.max(0, y - HEADER));
+      if (move < 12) return;
       ref.current?.scrollTo({ y: Math.max(0, at.value + move), animated: true });
     });
   }, []);
 
   useEffect(() => {
-    const shown = Keyboard.addListener('keyboardDidShow', (e) => {
-      kb.current = e.endCoordinates.height;
-      // Only the screen in front of you pads itself out. The tabs behind it
-      // hear the same keyboard and have no box in it.
-      if (showing.current) setPad(e.endCoordinates.height);
-      keep();
-    });
-    const gone = Keyboard.addListener('keyboardDidHide', () => {
-      kb.current = 0;
-      setPad(0);
-    });
+    // How tall the keyboard is, kept so `keep` can tell what is behind it.
+    // Nothing is drawn from it, so a ref will do and no redraw is asked for.
+    const shown = Keyboard.addListener('keyboardDidShow',
+      (e) => { kb.current = e.endCoordinates.height; keep(); });
+    const gone = Keyboard.addListener('keyboardDidHide', () => { kb.current = 0; });
     return () => { shown.remove(); gone.remove(); };
   }, [keep]);
 
-  // Leaving the screen with the keyboard up leaves the room it needed behind.
-  useEffect(() => { if (!here) setPad(0); }, [here]);
-
-  return { ref, at, keep, pad: here ? pad : 0 };
+  return { ref, at, keep };
 }
 
 /** The width of the small boxes that sit at the end of a row — the one button
