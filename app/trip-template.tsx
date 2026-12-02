@@ -5,7 +5,7 @@ import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from 'react-nativ
 import { Text } from '../src/ui/type';
 
 import {
-  Body, Button, Composer, DraftField, Glyph, Mono, Note, Screen, Section, SectionHead,
+  AskToggle, Body, Button, Composer, DraftField, Mono, Note, Screen, Section, SectionHead,
 } from '../src/ui/primitives';
 import { useStore } from '../src/store/store';
 import { useTheme } from '../src/theme/ThemeProvider';
@@ -303,28 +303,8 @@ function PackRow({ item, onRename, onAsk, onDelete, onMeasure, onDragMove, onDra
             <Text style={{ fontSize: 13.5, color: t.ink }}>{item.text}</Text>
           </Pressable>
 
-          {/* Whether this line asks how many, said with the sign for a number
-              and nothing else: it is one bit, and a word for it would be
-              longer than most of the lines it sits beside. */}
-          <Pressable
-            accessibilityRole="switch"
-            accessibilityState={{ checked: asks }}
-            accessibilityLabel={asks
-              ? `${item.text} asks how many. Stop asking.`
-              : `Make ${item.text} ask how many`}
-            hitSlop={8}
-            onPress={() => onAsk(!asks)}
-            style={{ borderWidth: 1, borderRadius: radius.pill, paddingHorizontal: 8,
-              paddingVertical: 2, flexDirection: 'row', alignItems: 'center', gap: 4,
-              borderColor: asks ? t.accent : t.rule,
-              backgroundColor: asks ? t.accentSoft : 'transparent' }}
-          >
-            <Glyph name="number" fallback="#" size={10} colour={asks ? t.accent : t.ink3} />
-            {asks ? (
-              <Mono style={{ fontSize: 9, letterSpacing: 0.6, textTransform: 'uppercase',
-                color: t.accent, fontWeight: '700' }}>how many</Mono>
-            ) : null}
-          </Pressable>
+          {/* Whether this line asks how many. One bit, so one sign. */}
+          <AskToggle on={asks} what={item.text} label onPress={() => onAsk(!asks)} />
 
           <Pressable
             accessibilityRole="button"

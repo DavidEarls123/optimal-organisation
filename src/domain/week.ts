@@ -826,6 +826,22 @@ export function pickPackItem(
  *  number, or a number and a word. */
 export const AMOUNT_LIMIT = 12;
 
+/** Whether a line on this trip asks how many.
+ *
+ *  The standing list says so for the lines that came from it, but a line you
+ *  typed onto a trip has no entry on the standing list to say it for — and
+ *  three of something is three of something however it got onto the list.
+ *  Turning it off takes the answer with it: a line that does not ask has no
+ *  number to show, and one left behind would come back when you turned it on
+ *  again. */
+export function askOnTrip(trip: Trip, itemId: string, on: boolean): boolean {
+  const it = trip.items.find((x) => x.id === itemId);
+  if (!it) return false;
+  if (on) it.qty = true;
+  else { delete it.qty; delete it.amount; }
+  return true;
+}
+
 /** A line offered to a trip, and the answer to how many if it asks. */
 export interface PackPick {
   cat: string;

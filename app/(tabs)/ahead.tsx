@@ -6,8 +6,8 @@ import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from 'react-nativ
 import { Text } from '../../src/ui/type';
 
 import {
-  Body, Button, Chip, Composer, CornerMark, DateButton, Empty, Field, Glyph, Mono, Note, Screen,
-  Section, SectionHead, Sheet, Tick,
+  AskToggle, Body, Button, Chip, Composer, CornerMark, DateButton, Empty, Field, Glyph, Mono,
+  Note, Screen, Section, SectionHead, Sheet, Tick,
 } from '../../src/ui/primitives';
 import { useStore } from '../../src/store/store';
 import { useTheme } from '../../src/theme/ThemeProvider';
@@ -15,8 +15,8 @@ import { radius } from '../../src/theme/tokens';
 import { daysUntil, parseISO } from '../../src/domain/dates';
 import { TRIP_TEMPLATES } from '../../src/domain/catalogue';
 import {
-  AMOUNT_LIMIT, addTripCat, moveTripCat, packBring, packCounts, packImportRows, pickPackItem,
-  placeTripItem, removeTripCat, renameTripCat, tripCats, tripOrdered, uid,
+  AMOUNT_LIMIT, addTripCat, askOnTrip, moveTripCat, packBring, packCounts, packImportRows,
+  pickPackItem, placeTripItem, removeTripCat, renameTripCat, tripCats, tripOrdered, uid,
 } from '../../src/domain/week';
 import type { PackPick } from '../../src/domain/week';
 import { useListDrag } from '../../src/ui/useListDrag';
@@ -435,6 +435,10 @@ function TripCard({ trip, today, expanded, onToggle, onEdit, onBring }: {
   const [openItem, setOpenItem] = useState<string | null>(null);
   /** Which heading has its composer open. Only ever one. */
   const [adding, setAdding] = useState<string | null>(null);
+  /** Whether the line being typed asks how many, and the answer. A line you
+   *  type has no entry on the standing list to say so for it, so it is said
+   *  here, beside the box, the way a task says which session it is. */
+  const [newQty, setNewQty] = useState({ on: false, amount: '' });
   const [heading, setHeading] = useState(false);
   /** The line being asked how many, held while the sheet is up. */
   const [howMany, setHowMany] = useState<{ id: string; text: string; amount: string } | null>(null);
@@ -561,10 +565,20 @@ function TripCard({ trip, today, expanded, onToggle, onEdit, onBring }: {
             const line = drag.lineIn(cat);
             // Something you are adding by hand is something you want: it
             // comes in chosen, or you would tick it the moment you wrote it.
-            const add = (text: string) => update((d) => {
-              d.trips.find((x) => x.id === trip.id)?.items
-                .push({ id: uid('c'), cat, text, done: false, need: true });
-            }, 'adding that to the list');
+            const add = (text: string) => {
+              const amount = newQty.amount.trim().slice(0, AMOUNT_LIMIT);
+              update((d) => {
+                d.trips.find((x) => x.id === trip.id)?.items.push({
+                  id: uid('c'), cat, text, done: false, need: true,
+                  ...(newQty.on ? { qty: true } : {}),
+                  ...(newQty.on && amount ? { amount } : {}),
+                });
+              }, 'adding that to the list');
+              // The question stays on for the next line, because a run of
+              // things you are counting tends to be a run; the answer does
+              // not, because it was about that one.
+              setNewQty((p) => ({ ...p, amount: '' }));
+            };
             return (
               <View
                 key={cat}
@@ -611,12 +625,35 @@ function TripCard({ trip, today, expanded, onToggle, onEdit, onBring }: {
                     limit={ITEM_LIMIT}
                     onAdd={add}
                     onDone={() => setAdding(null)}
+                    hint={() => (newQty.on ? 'Return adds it, with how many'
+                      : 'Return adds it and keeps going')}
+                    beside={(
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <AskToggle
+                          on={newQty.on}
+                          what="this one"
+                          onPress={() => setNewQty((p) => ({ on: !p.on, amount: '' }))}
+                        />
+                        {newQty.on ? (
+                          <View style={{ width: 62 }}>
+                            <Field
+                              value={newQty.amount}
+                              onChangeText={(v) => setNewQty((p) => ({ ...p, amount: v }))}
+                              placeholder="how many"
+                              maxLength={AMOUNT_LIMIT}
+                              accessibilityLabel="How many"
+                              style={{ paddingVertical: 6, fontSize: 12.5, textAlign: 'center' }}
+                            />
+                          </View>
+                        ) : null}
+                      </View>
+                    )}
                   />
                 ) : (
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={`Add to ${cat}`}
-                    onPress={() => setAdding(cat)}
+                    onPress={() => { setAdding(cat); setNewQty({ on: false, amount: '' }); }}
                     hitSlop={8}
                     style={{ paddingTop: 7, paddingBottom: 2 }}
                   >
@@ -972,6 +1009,25 @@ function TripRow({ trip, item, open, onOpen, onAmount, onMeasure, onDragMove, on
 
       {open ? (
         <View style={{ gap: 7, paddingTop: 9 }}>
+          {/* Whether this line asks how many, for a line that was typed
+              rather than brought in — and for one that was, if the answer
+              turned out to matter after all. */}
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
+            <Mono style={{ flex: 1, letterSpacing: 1, textTransform: 'uppercase', fontSize: 10 }}>
+              {item.qty ? 'Asks how many' : 'Does not ask how many'}
+            </Mono>
+            <AskToggle
+              on={Boolean(item.qty)}
+              what={item.text}
+              onPress={() => update((d) => {
+                const tr = d.trips.find((y) => y.id === trip.id);
+                if (tr) askOnTrip(tr, item.id, !item.qty);
+              }, item.qty ? 'not asking how many' : 'asking how many')}
+            />
+            {item.qty ? (
+              <Button tone="ghost" title={item.amount || 'How many'} onPress={onAmount} />
+            ) : null}
+          </View>
           <Mono style={{ letterSpacing: 1, textTransform: 'uppercase', fontSize: 10 }}>Notes</Mono>
           <Field
             value={note}

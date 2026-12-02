@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createInitialState, migrate } from '../src/domain/state';
 import {
-  addPackCat, addTripCat, askHowMany, defaultPackList, moveTripCat, packBring, packCounts,
+  addPackCat, addTripCat, askHowMany, askOnTrip, defaultPackList, moveTripCat, packBring,
+  packCounts,
   packGroupsOf, packImportRows, packListOf, packNeeded, pickPackItem, placeTripItem,
   removePackCat, removeTripCat, renamePackCat, renameTripCat, tripCats, tripOrdered, uid,
 } from '../src/domain/week';
@@ -488,4 +489,25 @@ test('a trip whose lines all went keeps no headings either', () => {
   assert.deepEqual(out.trips[0].items, []);
   assert.equal(out.trips[0].cats, undefined);
   assert.deepEqual(tripCats(out.trips[0]), []);
+});
+
+test('a line you typed onto a trip can be told to ask how many', () => {
+  // The standing list says so for the lines that came from it. A line you
+  // typed has no entry there to say it, and three of something is three of
+  // something however it got onto the list.
+  const { s, id } = emptyTrip();
+  packBring(s, id, [{ cat: 'Clothes', text: 'Socks' }]);
+  const trip = s.trips[0];
+  const [socks] = trip.items;
+  assert.equal(socks.qty, undefined);
+
+  assert.equal(askOnTrip(trip, socks.id, true), true);
+  assert.equal(socks.qty, true);
+  pickPackItem(trip, socks.id, true, '5');
+  assert.equal(socks.amount, '5');
+
+  assert.equal(askOnTrip(trip, socks.id, false), true);
+  assert.equal(socks.qty, undefined, 'off is absent, not false');
+  assert.equal(socks.amount, undefined, 'and the answer goes with the question');
+  assert.equal(askOnTrip(trip, 'nope', true), false);
 });

@@ -538,6 +538,42 @@ export function Button({ title, onPress, tone = 'soft', disabled }: {
   );
 }
 
+/** Whether a line asks how many, said with the sign for a number: it is one
+ *  bit, and a word for it would be longer than most of the lines it sits
+ *  beside. The standing list and a trip ask the same question — the list for
+ *  every trip to come, a trip for one line on itself — so they ask it with the
+ *  same control. */
+export function AskToggle({ on, what, label, onPress }: {
+  on: boolean;
+  /** What is being asked about, for somebody who cannot see the row. */
+  what: string;
+  /** Spells out what the sign means, once there is something to spell out. */
+  label?: boolean;
+  onPress: () => void;
+}) {
+  const t = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="switch"
+      accessibilityState={{ checked: on }}
+      accessibilityLabel={on ? `${what} asks how many. Stop asking.`
+        : `Make ${what} ask how many`}
+      hitSlop={8}
+      onPress={onPress}
+      style={{ borderWidth: 1, borderRadius: radius.pill, paddingHorizontal: 9,
+        paddingVertical: 5, flexDirection: 'row', alignItems: 'center', gap: 4,
+        borderColor: on ? t.accent : t.rule,
+        backgroundColor: on ? t.accentSoft : 'transparent' }}
+    >
+      <Glyph name="number" fallback="#" size={11} colour={on ? t.accent : t.ink3} />
+      {on && label ? (
+        <Mono style={{ fontSize: 9, letterSpacing: 0.6, textTransform: 'uppercase',
+          color: t.accent, fontWeight: '700' }}>how many</Mono>
+      ) : null}
+    </Pressable>
+  );
+}
+
 export function Empty({ children }: { children: React.ReactNode }) {
   const t = useTheme();
   return <Text style={{ fontSize: 13, color: t.ink3, paddingVertical: 6 }}>{children}</Text>;
