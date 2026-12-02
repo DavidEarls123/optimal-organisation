@@ -123,10 +123,22 @@ export function migrate(loaded: Partial<AppState> | null): AppState | null {
   // note on anything that needs one. Both are repaired rather than trusted.
   for (const trip of s.trips) {
     if (!Array.isArray(trip?.items)) { trip.items = []; continue; }
+    // A trip holds what you put on it and nothing else. One build copied the
+    // whole standing list onto every trip to be ticked through, which is not
+    // what a trip is for; those lines were never chosen, so they go. Anything
+    // you imported, typed or ticked says so and stays.
+    trip.items = trip.items.filter((it) => it && it.need !== false);
     if (trip.cats !== undefined) {
       const cats = Array.isArray(trip.cats)
         ? trip.cats.filter((x) => typeof x === 'string' && x.trim()) : [];
       if (cats.length) trip.cats = cats; else delete trip.cats;
+    }
+    // Headings left behind by lines that have gone. A trip's headings come in
+    // with what is filed under them, so an empty one is nothing to anybody.
+    if (Array.isArray(trip.cats) && Array.isArray(trip.items)) {
+      const used = new Set(trip.items.map((x) => x?.cat));
+      const kept = trip.cats.filter((c) => used.has(c));
+      if (kept.length) trip.cats = kept; else delete trip.cats;
     }
     for (const it of trip.items) {
       if (typeof it.cat !== 'string' || !it.cat) it.cat = (trip.cats ?? TRIP_CATEGORIES)[0];

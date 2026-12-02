@@ -15,9 +15,10 @@ import { radius } from '../../src/theme/tokens';
 import { daysUntil, parseISO } from '../../src/domain/dates';
 import { TRIP_TEMPLATES } from '../../src/domain/catalogue';
 import {
-  AMOUNT_LIMIT, addTripCat, buildTripItems, moveTripCat, packCatchUp, packCounts, packNeeded,
-  packNew, pickPackItem, placeTripItem, removeTripCat, renameTripCat, tripCats, tripOrdered, uid,
+  AMOUNT_LIMIT, addTripCat, moveTripCat, packBring, packCounts, packImportRows, pickPackItem,
+  placeTripItem, removeTripCat, renameTripCat, tripCats, tripOrdered, uid,
 } from '../../src/domain/week';
+import type { PackPick } from '../../src/domain/week';
 import { useListDrag } from '../../src/ui/useListDrag';
 import { NOTE_LIMIT } from '../../src/domain/types';
 import type { Trip, TripItem } from '../../src/domain/types';
@@ -53,8 +54,10 @@ export default function AheadScreen() {
     .filter((x) => daysUntil(x.date, today) >= 0)
     .sort((a, b) => a.date.localeCompare(b.date));
 
-  const catchUp = (id: string) =>
-    update((d) => { packCatchUp(d, id); }, 'bringing those in');
+  /** The trip bringing lines in from the standing list, or none. One sheet at
+   *  a time, opened from the card itself: a sheet opened from inside another
+   *  one leaves something invisible behind on iOS that catches every tap. */
+  const [bringFor, setBringFor] = useState<string | null>(null);
 
   // Gone, not deleted. A trip you have taken is a thing you did, and a
   // countdown that has run out is a thing that happened: what you packed,
@@ -130,8 +133,7 @@ export default function AheadScreen() {
               onToggle={() => setOpen(open === trip.id ? null : trip.id)}
               onEdit={() => setEditing({ id: trip.id, name: trip.name, start: trip.start,
                 end: trip.end, tplId: trip.tplId })}
-              newOnList={packNew(state, trip.id)}
-              onCatchUp={() => catchUp(trip.id)}
+              onBring={() => setBringFor(trip.id)}
             />
           ))}
 
@@ -184,26 +186,35 @@ export default function AheadScreen() {
                 ? newTrip.end : start;
               const id = uid('tr');
               update((d) => {
-                // Its own copy of the headings from the start, so changing
-                // them here can never reach back into another trip. Taken
-                // from the standing list rather than the built-in four, which
-                // is where everything on the trip has just come from.
-                const items = buildTripItems(d, tplId);
-                const cats: string[] = [];
-                for (const it of items) if (!cats.includes(it.cat)) cats.push(it.cat);
-                d.trips.push({ id, name: name.trim(), tplId, start, end, cats, items });
+                // Empty. A trip is what you decided to take, and deciding is
+                // done by bringing lines in from the standing list — not by
+                // being handed everything you own and talked out of most of
+                // it. Its headings arrive with what gets filed under them.
+                d.trips.push({ id, name: name.trim(), tplId, start, end, items: [] });
               });
               setOpen(id);
               setAddingTrip(false);
               setNewTrip({ name: '', start: '', end: '', tplId: 'weekend' });
             }} />
             <Note>
-              Every trip starts with the whole standard list and nothing chosen, so you tick what
-              this one wants. The type pre-ticks its own bits: a race trip arrives with number
-              collection, the course map and kit in hand luggage already on.
+              A trip starts empty. Bring in what it wants from the standard list, which is where
+              everything you might take or arrange is written down. The type is a label and a
+              set of extras you can bring in too: a race trip offers number collection, the
+              course map and kit in hand luggage.
             </Note>
           </Sheet>
         </Section>
+
+        <BringIn
+          tripId={bringFor}
+          rows={bringFor ? packImportRows(state, bringFor) : []}
+          onClose={() => setBringFor(null)}
+          onBring={(picks) => {
+            if (!bringFor) return;
+            update((d) => { packBring(d, bringFor, picks); }, 'bringing those in');
+            setBringFor(null);
+          }}
+        />
 
         {been.length ? (
           <Section>
@@ -233,8 +244,7 @@ export default function AheadScreen() {
                 onToggle={() => setOpen(open === x.trip.id ? null : x.trip.id)}
                 onEdit={() => setEditing({ id: x.trip.id, name: x.trip.name,
                   start: x.trip.start, end: x.trip.end, tplId: x.trip.tplId })}
-                newOnList={packNew(state, x.trip.id)}
-                onCatchUp={() => catchUp(x.trip.id)}
+                onBring={() => setBringFor(x.trip.id)}
               />
             ) : (
               <View key={x.event.id} style={{ flexDirection: 'row', alignItems: 'center',
@@ -414,11 +424,11 @@ export default function AheadScreen() {
   );
 }
 
-function TripCard({ trip, today, expanded, onToggle, onEdit, newOnList, onCatchUp }: {
+function TripCard({ trip, today, expanded, onToggle, onEdit, onBring }: {
   trip: Trip; today: Date; expanded: boolean; onToggle: () => void; onEdit: () => void;
-  /** How many lines the standing list has that this trip has never seen. */
-  newOnList: number;
-  onCatchUp: () => void;
+  /** Bring lines in from the standing list. Asked for from the card, so the
+   *  sheet it opens is the only one on the screen. */
+  onBring: () => void;
 }) {
   const t = useTheme();
   const { update } = useStore();
@@ -426,10 +436,6 @@ function TripCard({ trip, today, expanded, onToggle, onEdit, newOnList, onCatchU
   /** Which heading has its composer open. Only ever one. */
   const [adding, setAdding] = useState<string | null>(null);
   const [heading, setHeading] = useState(false);
-  /** Choosing what to take, or packing what you chose. Two jobs, done at
-   *  different times and wanting different things on the screen — the same
-   *  split the shopping list makes between deciding and being in the shop. */
-  const [packing, setPacking] = useState(false);
   /** The line being asked how many, held while the sheet is up. */
   const [howMany, setHowMany] = useState<{ id: string; text: string; amount: string } | null>(null);
 
@@ -460,17 +466,17 @@ function TripCard({ trip, today, expanded, onToggle, onEdit, newOnList, onCatchU
   const b = daysUntil(trip.end, today);
   const here = a <= 0 && b >= 0;
   const total = b - a + 1;
-  // Only what you are taking. The standing list has everything you own on it,
-  // and a bar measured against that would read as nought for ever.
+  // Everything on a trip is something you are taking, so this is how much of
+  // it is in the bag.
   const { need, done } = packCounts(trip);
   const left = need - done;
   const urgent = !here && a <= 7 && left > 0;
-  const chosen = packNeeded(trip);
 
+  /** Changing how many, or taking a line off the trip altogether. */
   const pick = (itemId: string, on: boolean, amount?: string) => update((d) => {
     const tr = d.trips.find((x) => x.id === trip.id);
     if (tr) pickPackItem(tr, itemId, on, amount);
-  }, on ? 'choosing that' : 'leaving that behind');
+  }, on ? 'saying how many' : 'leaving that behind');
 
   return (
     <View style={{ borderWidth: 1, borderRadius: radius.lg, padding: 13, gap: 10,
@@ -511,7 +517,7 @@ function TripCard({ trip, today, expanded, onToggle, onEdit, newOnList, onCatchU
       </View>
       <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
         <Mono style={{ fontSize: 10.5 }}>
-          {need ? `${done} of ${need} packed` : 'nothing chosen yet'}
+          {need ? `${done} of ${need} packed` : 'nothing on it yet'}
         </Mono>
         <Mono style={{ fontSize: 10.5, color: urgent ? t.miss : t.ink3,
           fontWeight: urgent ? '700' : '400' }}>
@@ -535,86 +541,21 @@ function TripCard({ trip, today, expanded, onToggle, onEdit, newOnList, onCatchU
           fallback={expanded ? '▾' : '▸'} size={10} colour={t.accent} />
         <Text style={{ flex: 1, fontSize: 10.5, letterSpacing: 1.2, textTransform: 'uppercase',
           color: t.accent, fontWeight: '600' }}>
-          {need ? 'Checklist' : 'Choose what to take'}
+          Checklist
         </Text>
         <Mono style={{ fontSize: 10.5, color: t.ink3 }}>
-          {need ? `${left} left` : `${trip.items.length} to pick from`}
+          {need ? `${left} left` : 'empty'}
         </Mono>
       </Pressable>
 
-      {expanded && packing ? (
-        /* Packing: only what you chose, and how much of it. Nothing to drag,
-           nothing to rename, nothing you are not taking — the same stripping
-           back the shopping list does once you are standing in the shop. */
+      {expanded ? (
         <View>
-          <Button title="← Back to the whole list" onPress={() => setPacking(false)} />
-          {chosen.length === 0 ? (
-            <Empty>Nothing chosen for this trip yet.</Empty>
-          ) : null}
-          {cats.map((cat) => {
-            const items = chosen.filter((x) => x.cat === cat);
-            if (!items.length) return null;
-            return (
-              <View key={cat}>
-                <Text style={{ fontSize: 11.5, letterSpacing: 1.1, textTransform: 'uppercase',
-                  fontWeight: '700', color: t.ink3, paddingTop: 15, paddingBottom: 5 }}>
-                  {cat}
-                </Text>
-                <View style={{ borderTopWidth: 1, borderTopColor: t.rule }}>
-                  {items.map((it) => (
-                    <Pressable
-                      key={it.id}
-                      accessibilityRole="checkbox"
-                      accessibilityState={{ checked: it.done }}
-                      accessibilityLabel={`${it.text}${it.amount ? `, ${it.amount}` : ''}, ${cat}`}
-                      onPress={() => update((d) => {
-                        const x = d.trips.find((y) => y.id === trip.id)
-                          ?.items.find((y) => y.id === it.id);
-                        if (x) x.done = !x.done;
-                      }, it.done ? 'unpacking that' : 'packing that')}
-                      style={{ flexDirection: 'row', alignItems: 'center', gap: 12,
-                        paddingVertical: 13, borderBottomWidth: 1, borderBottomColor: t.rule2 }}
-                    >
-                      <Tick on={it.done} size={22} tone="hit" />
-                      <Text style={{ flex: 1, fontSize: 16, color: it.done ? t.ink3 : t.ink,
-                        textDecorationLine: it.done ? 'line-through' : 'none' }}>{it.text}</Text>
-                      {/* How many, large enough to read with your hands full. */}
-                      {it.amount ? (
-                        <Text style={{ fontSize: 16, fontWeight: '700',
-                          fontVariant: ['tabular-nums'], color: it.done ? t.ink3 : t.accent }}>
-                          {it.amount}
-                        </Text>
-                      ) : null}
-                      {it.note ? (
-                        <View
-                          accessibilityLabel="Has a note"
-                          style={{ width: 5, height: 5, borderRadius: 3,
-                            backgroundColor: it.done ? t.ink3 : t.accent }}
-                        />
-                      ) : null}
-                    </Pressable>
-                  ))}
-                </View>
-              </View>
-            );
-          })}
-          {need > 0 && done === need ? <Note>That is everything in the bag.</Note> : null}
-        </View>
-      ) : null}
-
-      {expanded && !packing ? (
-        <View>
-          {need ? (
-            <Button
-              title={`Start packing (${need})`}
-              onPress={() => setPacking(true)}
-            />
-          ) : (
+          {trip.items.length === 0 ? (
             <Note>
-              Tick what this trip wants from the list below. What you tick is what you see when
-              you come back to pack.
+              Nothing on it yet. Bring in what this trip wants from the standard list below, or
+              type something under a heading of its own.
             </Note>
-          )}
+          ) : null}
           {cats.map((cat, ci) => {
             const items = drawn.filter((x) => x.cat === cat);
             const line = drag.lineIn(cat);
@@ -635,7 +576,7 @@ function TripCard({ trip, today, expanded, onToggle, onEdit, newOnList, onCatchU
                   cat={cat}
                   first={ci === 0}
                   last={ci === cats.length - 1}
-                  chosen={items.filter((x) => x.need).length}
+                  chosen={items.filter((x) => x.done).length}
                   total={items.length}
                 />
 
@@ -647,16 +588,6 @@ function TripCard({ trip, today, expanded, onToggle, onEdit, newOnList, onCatchU
                       item={it}
                       open={openItem === it.id}
                       onOpen={() => setOpenItem(openItem === it.id ? null : it.id)}
-                      onPick={() => {
-                        // A line that asks how many asks it now, on the way
-                        // on. Taking it off asks nothing.
-                        if (it.need) { pick(it.id, false); return; }
-                        if (it.qty) {
-                          setHowMany({ id: it.id, text: it.text, amount: it.amount ?? '' });
-                          return;
-                        }
-                        pick(it.id, true);
-                      }}
                       onAmount={() => setHowMany({ id: it.id, text: it.text,
                         amount: it.amount ?? '' })}
                       onMeasure={(y, h) => drag.measureRow(it.id, y, h)}
@@ -717,21 +648,16 @@ function TripCard({ trip, today, expanded, onToggle, onEdit, newOnList, onCatchU
                 <Mono style={{ fontSize: 10.5, letterSpacing: 1, textTransform: 'uppercase',
                   color: t.ink3 }}>+ Heading</Mono>
               </Pressable>
-              {/* The whole standing list came in when the trip was made, so
-                  this is only ever what you have added to it since. */}
-              {newOnList ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    `Bring ${newOnList} new line${newOnList === 1 ? '' : 's'} from the `
-                    + `standard list into ${trip.name}`}
-                  onPress={onCatchUp}
-                  hitSlop={8}
-                >
-                  <Mono style={{ fontSize: 10.5, letterSpacing: 1, textTransform: 'uppercase',
-                    color: t.accent }}>{`↓ ${newOnList} new on the standard list`}</Mono>
-                </Pressable>
-              ) : null}
+              {/* The only way anything gets onto a trip, besides typing it. */}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Bring lines into ${trip.name} from the standard list`}
+                onPress={onBring}
+                hitSlop={8}
+              >
+                <Mono style={{ fontSize: 10.5, letterSpacing: 1, textTransform: 'uppercase',
+                  color: t.accent }}>↓ Standard list</Mono>
+              </Pressable>
             </View>
           )}
         </View>
@@ -746,12 +672,12 @@ function TripCard({ trip, today, expanded, onToggle, onEdit, newOnList, onCatchU
             <View style={{ flex: 1 }}>
               <Button
                 tone="ghost"
-                title="Don't take it"
-                onPress={() => { pick(howMany.id, false); setHowMany(null); }}
+                title="Clear"
+                onPress={() => { pick(howMany.id, true, ''); setHowMany(null); }}
               />
             </View>
             <Button
-              title="Taking it"
+              title="Save"
               onPress={() => { pick(howMany.id, true, howMany.amount); setHowMany(null); }}
             />
           </>
@@ -789,7 +715,7 @@ function TripCard({ trip, today, expanded, onToggle, onEdit, newOnList, onCatchU
  *  these belong to this trip alone. */
 function TripHeading({ trip, cat, first, last, chosen, total }: {
   trip: Trip; cat: string; first: boolean; last: boolean;
-  /** How many under this heading you are taking, out of how many there are. */
+  /** How many under this heading are packed, out of how many there are. */
   chosen: number; total: number;
 }) {
   const t = useTheme();
@@ -891,11 +817,9 @@ function TripHeading({ trip, cat, first, last, chosen, total }: {
 /** One thing to do before you go. A task in everything but name, so it behaves
  *  like one: held and dragged by the grip, renamed by its name, and opened for
  *  a note or to be got rid of. */
-function TripRow({ trip, item, open, onOpen, onPick, onAmount, onMeasure, onDragMove, onDragEnd,
+function TripRow({ trip, item, open, onOpen, onAmount, onMeasure, onDragMove, onDragEnd,
   dragging }: {
   trip: Trip; item: TripItem; open: boolean; onOpen: () => void;
-  /** Taking it on this trip, or not. */
-  onPick: () => void;
   /** Change how many, for a line that asks. */
   onAmount: () => void;
   onMeasure: (y: number, h: number) => void;
@@ -973,18 +897,17 @@ function TripRow({ trip, item, open, onOpen, onPick, onAmount, onMeasure, onDrag
               paddingHorizontal: 3 }}>⠿</Text>
           </View>
         </GestureDetector>
-        {/* The tick here is the decision about this trip, not about the bag:
-            whether you are taking it at all. Whether it is packed is asked
-            when you are packing, where that is the only question. */}
+        {/* Everything on a trip is something you are taking, so the only
+            question a line has left is whether it is packed or arranged. */}
         <Pressable
           accessibilityRole="checkbox"
-          accessibilityState={{ checked: item.need }}
-          accessibilityLabel={item.need ? `Taking ${item.text}. Leave it behind.`
-            : `Take ${item.text}`}
+          accessibilityState={{ checked: item.done }}
+          accessibilityLabel={item.text}
           hitSlop={6}
-          onPress={onPick}
+          onPress={() => onItem((x) => { x.done = !x.done; },
+            item.done ? 'unticking that' : 'ticking that off')}
         >
-          <Tick on={item.need} tone="accent" />
+          <Tick on={item.done} />
         </Pressable>
         {editing ? (
           <Field
@@ -1004,13 +927,13 @@ function TripRow({ trip, item, open, onOpen, onPick, onAmount, onMeasure, onDrag
             accessibilityLabel={`Rename ${item.text}`}
             style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 }}
           >
-            <Text style={{ flexShrink: 1, fontSize: 13.5,
-              color: item.need ? t.ink : t.ink3 }}>{item.text}</Text>
+            <Text style={{ flexShrink: 1, fontSize: 13.5, color: item.done ? t.ink3 : t.ink,
+              textDecorationLine: item.done ? 'line-through' : 'none' }}>{item.text}</Text>
             {item.note ? (
               <View
                 accessibilityLabel="Has a note"
                 style={{ width: 5, height: 5, borderRadius: 3,
-                  backgroundColor: item.need ? t.accent : t.ink3 }}
+                  backgroundColor: item.done ? t.ink3 : t.accent }}
               />
             ) : null}
           </Pressable>
@@ -1080,5 +1003,145 @@ function TripRow({ trip, item, open, onOpen, onPick, onAmount, onMeasure, onDrag
         </View>
       ) : null}
     </Animated.View>
+  );
+}
+
+/** Bringing lines from the standing list onto one trip.
+ *
+ *  Line by line rather than heading by heading: a heading is where something
+ *  is filed, not a thing you take. What is already on the trip says so and
+ *  cannot be taken twice.
+ *
+ *  A line that asks how many asks it here, in the row, as you tick it. It used
+ *  to be a sheet of its own opened over this one, and a sheet over a sheet on
+ *  iOS leaves something invisible behind that catches every tap afterwards. */
+function BringIn({ tripId, rows, onClose, onBring }: {
+  tripId: string | null;
+  rows: { name: string; items: { text: string; qty?: boolean; had: boolean }[] }[];
+  onClose: () => void;
+  onBring: (picks: PackPick[]) => void;
+}) {
+  const t = useTheme();
+  /** What is ticked, by heading and line, with how many where it was asked. */
+  const [picked, setPicked] = useState<Record<string, string>>({});
+  const open = tripId !== null;
+
+  // A fresh sheet every time it is opened for a trip, rather than last time's
+  // ticks still sitting there against a list that may have changed.
+  useEffect(() => { if (open) setPicked({}); }, [open, tripId]);
+
+  const key = (cat: string, text: string) => `${cat}\u0000${text}`;
+  const on = (cat: string, text: string) => key(cat, text) in picked;
+  const toggle = (cat: string, text: string) => setPicked((p) => {
+    const k = key(cat, text);
+    if (k in p) { const { [k]: _gone, ...rest } = p; return rest; }
+    return { ...p, [k]: '' };
+  });
+
+  const picks: PackPick[] = Object.entries(picked).map(([k, amount]) => {
+    const [cat, text] = k.split('\u0000');
+    const qty = rows.find((g) => g.name === cat)?.items.find((x) => x.text === text)?.qty;
+    return { cat, text, ...(qty ? { qty: true } : {}), ...(amount ? { amount } : {}) };
+  });
+  const count = picks.length;
+
+  return (
+    <Sheet
+      open={open}
+      title="Bring in from the standard list"
+      onClose={onClose}
+      footer={(
+        <>
+          <View style={{ flex: 1 }}>
+            <Button tone="ghost" title="None" disabled={!count}
+              onPress={() => setPicked({})} />
+          </View>
+          <Button
+            title={count ? `Bring ${count}` : 'Bring'}
+            disabled={!count}
+            onPress={() => onBring(picks)}
+          />
+        </>
+      )}
+    >
+      <Note>
+        Only what you tick. A trip is what you decided to take, so nothing arrives on it by
+        itself — and a line already on this trip cannot come twice.
+      </Note>
+      {rows.length === 0 ? <Empty>Nothing on the standard list yet.</Empty> : null}
+      {rows.map((g) => {
+        const free = g.items.filter((x) => !x.had);
+        const allOn = free.length > 0 && free.every((x) => on(g.name, x.text));
+        return (
+          <View key={g.name} style={{ gap: 5 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9,
+              borderBottomWidth: 1, borderBottomColor: t.rule, paddingBottom: 4 }}>
+              <Mono style={{ flex: 1, fontSize: 11.5, letterSpacing: 1.1,
+                textTransform: 'uppercase', fontWeight: '700', color: t.ink2 }}>{g.name}</Mono>
+              {free.length ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={allOn ? `Untick all of ${g.name}` : `Tick all of ${g.name}`}
+                  hitSlop={8}
+                  onPress={() => setPicked((p) => {
+                    const next = { ...p };
+                    for (const x of free) {
+                      if (allOn) delete next[key(g.name, x.text)];
+                      else if (!(key(g.name, x.text) in next)) next[key(g.name, x.text)] = '';
+                    }
+                    return next;
+                  })}
+                >
+                  <Mono style={{ fontSize: 10, letterSpacing: 0.8, textTransform: 'uppercase',
+                    color: t.accent, fontWeight: '700' }}>{allOn ? 'none' : 'all'}</Mono>
+                </Pressable>
+              ) : null}
+            </View>
+            {g.items.map((it) => {
+              const ticked = on(g.name, it.text);
+              return (
+                <View key={it.text} style={{ flexDirection: 'row', alignItems: 'center', gap: 9,
+                  opacity: it.had ? 0.4 : 1 }}>
+                  <Pressable
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: ticked || it.had, disabled: it.had }}
+                    accessibilityLabel={it.had ? `${it.text} is already on this trip` : it.text}
+                    disabled={it.had}
+                    hitSlop={6}
+                    onPress={() => toggle(g.name, it.text)}
+                    style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 9,
+                      paddingVertical: 4 }}
+                  >
+                    <Tick on={ticked || it.had} tone={it.had ? 'hit' : 'accent'} />
+                    <Text style={{ flex: 1, fontSize: 14, color: it.had ? t.ink3 : t.ink }}>
+                      {it.text}
+                    </Text>
+                  </Pressable>
+                  {/* How many, asked where it is ticked rather than in a sheet
+                      of its own over the top of this one. */}
+                  {it.qty && ticked && !it.had ? (
+                    <View style={{ width: 74 }}>
+                      <Field
+                        value={picked[key(g.name, it.text)] ?? ''}
+                        onChangeText={(v) => setPicked((p) => ({ ...p, [key(g.name, it.text)]: v }))}
+                        placeholder="how many"
+                        maxLength={AMOUNT_LIMIT}
+                        accessibilityLabel={`How many ${it.text}`}
+                        style={{ paddingVertical: 5, fontSize: 12.5, textAlign: 'center' }}
+                      />
+                    </View>
+                  ) : null}
+                  {it.had ? (
+                    <Mono style={{ fontSize: 10, letterSpacing: 0.8,
+                      textTransform: 'uppercase' }}>on it</Mono>
+                  ) : null}
+                </View>
+              );
+            })}
+            {g.items.length === 0 ? <Note>Nothing under this heading.</Note> : null}
+          </View>
+        );
+      })}
+    </Sheet>
   );
 }

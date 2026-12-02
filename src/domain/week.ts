@@ -695,16 +695,17 @@ export function askHowMany(state: AppState, itemId: string, qty: boolean): boole
 /** A trip's own headings, in its own order.
  *
  *  Without any of its own it takes the headings its lines are actually filed
- *  under, in the order they first appear — which is the standing list's order,
- *  because that is where they came from. It used to fall back to the four
- *  built-in ones, and now that a trip arrives with the whole standing list,
- *  that would file most of it under nothing. */
+ *  under, in the order they first appear — which is the order they were
+ *  brought in. An empty trip has no headings, because a heading arrives with
+ *  what is filed under it: there is nothing to head. It used to fall back to
+ *  the four built-in ones, which left a brand-new trip showing four headings
+ *  with nothing under any of them. */
 export function tripCats(trip: Trip): string[] {
   const own = Array.isArray(trip.cats) ? trip.cats.filter((x) => typeof x === 'string') : [];
   if (own.length) return own;
   const seen: string[] = [];
   for (const it of trip.items) if (it.cat && !seen.includes(it.cat)) seen.push(it.cat);
-  return seen.length ? seen : [...TRIP_CATEGORIES];
+  return seen;
 }
 
 /** The checklist in the order it is drawn: heading by heading, and anything
@@ -825,89 +826,69 @@ export function pickPackItem(
  *  number, or a number and a word. */
 export const AMOUNT_LIMIT = 12;
 
-/** What is on the standing list that this trip has never seen.
+/** A line offered to a trip, and the answer to how many if it asks. */
+export interface PackPick {
+  cat: string;
+  text: string;
+  qty?: boolean;
+  amount?: string;
+}
+
+/** The standing list as a trip sees it: every heading, every line, and whether
+ *  the trip has it already.
  *
- *  Everything on the list reaches a trip when the trip is made, so this is
- *  only ever what you added to the list afterwards. Read only — safe while a
- *  screen is being drawn. */
-export function packNew(state: AppState, tripId: string): number {
+ *  Read only, because this is asked while the sheet is being drawn. The kind of
+ *  trip comes last, under its own name: picking Race trip no longer puts
+ *  anything on the trip by itself, so the only way its bits are any use is if
+ *  they are here to be taken. */
+export function packImportRows(state: AppState, tripId: string): {
+  name: string; items: { text: string; qty?: boolean; had: boolean }[];
+}[] {
   const trip = state.trips.find((x) => x.id === tripId);
-  if (!trip) return 0;
+  if (!trip) return [];
   const had = new Set(trip.items.map((x) => `${x.cat}\u0000${x.text.trim().toLowerCase()}`));
-  let n = 0;
-  for (const g of packGroupsOf(state)) {
-    for (const it of g.items) {
-      const key = `${g.name}\u0000${it.text.trim().toLowerCase()}`;
-      if (!it.text.trim() || had.has(key)) continue;
-      had.add(key);
-      n += 1;
-    }
-  }
-  return n;
-}
-
-/** Brings those in, under their headings, as lines you are not taking yet.
- *  Nothing already on the trip is touched, chosen or packed. */
-export function packCatchUp(state: AppState, tripId: string): number {
-  const trip = state.trips.find((x) => x.id === tripId);
-  if (!trip) return 0;
-  const had = new Set(trip.items.map((x) => `${x.cat}\u0000${x.text.trim().toLowerCase()}`));
-  let added = 0;
-  for (const g of packListOf(state)) {
-    let anything = false;
-    for (const it of g.items) {
-      const key = `${g.name}\u0000${it.text.trim().toLowerCase()}`;
-      if (!it.text.trim() || had.has(key)) continue;
-      had.add(key);
-      if (!anything) { addTripCat(trip, g.name); anything = true; }
-      trip.items.push({
-        id: uid('c'), cat: g.name, text: it.text, done: false, need: false,
-        ...(it.qty ? { qty: true } : {}),
-      });
-      added += 1;
-    }
-  }
-  return added;
-}
-
-/** A new trip's list: the whole standing list, nothing chosen yet, plus
- *  whatever that kind of trip adds — and those are chosen, because picking the
- *  kind is what says this trip has them. */
-export function buildTripItems(state: AppState, tplId: string): TripItem[] {
-  const base = packGroupsOf(state);
-  const kind = TRIP_TEMPLATES[tplId] ?? TRIP_TEMPLATES.weekend;
-  const out: TripItem[] = [];
-  const names = base.map((g) => g.name);
-  for (const cat of Object.keys(kind.extra)) if (!names.includes(cat)) names.push(cat);
-  for (const cat of names) {
-    const seen = new Set<string>();
-    const mine = base.filter((g) => g.name === cat).flatMap((g) => g.items);
-    for (const it of mine) {
-      const key = it.text.trim().toLowerCase();
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      out.push({
-        id: uid('c'), cat, text: it.text, done: false, need: false,
-        ...(it.qty ? { qty: true } : {}),
-      });
-    }
-    for (const text of kind.extra[cat] ?? []) {
-      const key = text.trim().toLowerCase();
-      if (!key) continue;
-      const already = out.find((x) => x.cat === cat && x.text.trim().toLowerCase() === key);
-      // The kind of trip pre-ticks what it is for, whether or not the line was
-      // already on your standing list.
-      if (already) { already.need = true; continue; }
-      seen.add(key);
-      out.push({ id: uid('c'), cat, text, done: false, need: true });
-    }
+  const out = packGroupsOf(state).map((g) => ({
+    name: g.name,
+    items: g.items.filter((it) => it.text.trim()).map((it) => ({
+      text: it.text,
+      ...(it.qty ? { qty: true } : {}),
+      had: had.has(`${g.name}\u0000${it.text.trim().toLowerCase()}`),
+    })),
+  }));
+  const kind = TRIP_TEMPLATES[trip.tplId];
+  const extra = Object.entries(kind?.extra ?? {}).flatMap(([cat, lines]) => lines.map((text) => ({
+    text, cat, had: had.has(`${cat}\u0000${text.trim().toLowerCase()}`),
+  })));
+  if (kind && extra.length) {
+    out.push({ name: `${kind.name} extras`, items: extra.map(({ text, had: h }) => ({ text, had: h })) });
   }
   return out;
 }
 
-/** The headings a new trip gets, in the standing list's order. */
-export function packCatNames(state: AppState): string[] {
-  return packGroupsOf(state).map((g) => g.name);
+/** Brings the chosen lines onto a trip, under their headings, adding any
+ *  heading the trip has not got. Nothing already there is touched. */
+export function packBring(state: AppState, tripId: string, picks: PackPick[]): number {
+  const trip = state.trips.find((x) => x.id === tripId);
+  if (!trip) return 0;
+  const had = new Set(trip.items.map((x) => `${x.cat}\u0000${x.text.trim().toLowerCase()}`));
+  let added = 0;
+  for (const pick of picks) {
+    const cat = pick.cat.trim();
+    const text = pick.text.trim();
+    if (!cat || !text) continue;
+    const key = `${cat}\u0000${text.toLowerCase()}`;
+    if (had.has(key)) continue;
+    had.add(key);
+    addTripCat(trip, cat);
+    const amount = (pick.amount ?? '').trim().slice(0, AMOUNT_LIMIT);
+    trip.items.push({
+      id: uid('c'), cat, text, done: false, need: true,
+      ...(pick.qty ? { qty: true } : {}),
+      ...(amount ? { amount } : {}),
+    });
+    added += 1;
+  }
+  return added;
 }
 
 /** Trips and countdowns falling on a given date, for marking up a day. */

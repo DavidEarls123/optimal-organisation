@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createInitialState, migrate } from '../src/domain/state';
 import {
-  addPackCat, addTripCat, askHowMany, buildTripItems, defaultPackList, moveTripCat, packCatchUp,
-  packCounts, packGroupsOf, packListOf, packNeeded, packNew, pickPackItem, placeTripItem,
+  addPackCat, addTripCat, askHowMany, defaultPackList, moveTripCat, packBring, packCounts,
+  packGroupsOf, packImportRows, packListOf, packNeeded, pickPackItem, placeTripItem,
   removePackCat, removeTripCat, renamePackCat, renameTripCat, tripCats, tripOrdered, uid,
 } from '../src/domain/week';
 import { TRIP_CATEGORIES } from '../src/domain/catalogue';
@@ -11,39 +11,61 @@ import type { AppState } from '../src/domain/types';
 
 const TUE = new Date(2026, 8, 15);
 
-/** A trip the way the app makes one: the whole standing list copied in, and
- *  its own headings taken from where that list put things. */
-function withTrip(tplId = 'weekend'): { s: AppState; id: string } {
+/** An empty trip, the way the app makes one. */
+function emptyTrip(tplId = 'weekend'): { s: AppState; id: string } {
   const s = createInitialState(TUE, 'run');
   const id = uid('tr');
-  const items = buildTripItems(s, tplId);
-  const cats: string[] = [];
-  for (const it of items) if (!cats.includes(it.cat)) cats.push(it.cat);
-  s.trips.push({ id, name: 'Lisbon', tplId, start: '2026-10-02', end: '2026-10-05', cats, items });
+  s.trips.push({ id, name: 'Lisbon', tplId, start: '2026-10-02', end: '2026-10-05', items: [] });
   return { s, id };
 }
 
-test('a trip starts on the standing list’s headings and can go its own way', () => {
-  const { s, id } = withTrip();
-  const trip = s.trips[0];
-  assert.deepEqual(tripCats(trip), packGroupsOf(s).map((g) => g.name),
-    'the ones the standing list has, which is where its lines came from');
-  assert.equal(addTripCat(trip, 'Papers'), true);
-  assert.equal(tripCats(trip)[tripCats(trip).length - 1], 'Papers');
-  assert.ok(id);
+/** Everything on the standing list, as lines a trip could be given. */
+const allOfIt = (s: AppState) => packGroupsOf(s).flatMap((g) => g.items.map((it) => ({
+  cat: g.name, text: it.text, ...(it.qty ? { qty: true } : {}),
+})));
+
+/** A trip with the whole standing list brought in — which is the only way
+ *  anything gets onto a trip. The tests below are about what happens to lines
+ *  once they are there, so they start from a trip that has some. */
+function withTrip(tplId = 'weekend'): { s: AppState; id: string } {
+  const { s, id } = emptyTrip(tplId);
+  packBring(s, id, allOfIt(s));
+  return { s, id };
+}
+
+test('a new trip is empty, and importing is what puts anything on it', () => {
+  // A trip is what you decided to take. Being handed everything you own and
+  // then talked out of most of it is not deciding.
+  const { s, id } = emptyTrip();
+  assert.deepEqual(s.trips[0].items, []);
+  assert.deepEqual(packCounts(s.trips[0]), { need: 0, done: 0 });
+
+  packBring(s, id, [{ cat: 'Clothes', text: 'Socks', qty: true, amount: '5' }]);
+  assert.deepEqual(s.trips[0].items.map((x) => x.text), ['Socks']);
+  assert.equal(s.trips[0].items[0].need, true, 'what you brought in is what you are taking');
+  assert.equal(s.trips[0].items[0].qty, true);
+  assert.equal(s.trips[0].items[0].amount, '5');
+  assert.deepEqual(tripCats(s.trips[0]), ['Clothes'], 'with the heading it needed');
+});
+
+test('a trip takes its headings from what was brought in, in that order', () => {
+  const { s } = withTrip();
+  assert.deepEqual(tripCats(s.trips[0]), packGroupsOf(s).map((g) => g.name));
+  assert.equal(addTripCat(s.trips[0], 'Papers'), true);
+  assert.equal(tripCats(s.trips[0]).slice(-1)[0], 'Papers');
 });
 
 test('a trip with no headings of its own takes them from its own lines', () => {
   // Older trips were saved without any, and the four built-in ones used to
-  // stand in — which, now that a trip arrives with the whole standing list,
-  // would file most of it under nothing at all.
+  // stand in — which would file most of a brought-in list under nothing.
   const { s } = withTrip();
   const trip = s.trips[0];
   const was = tripCats(trip);
   delete trip.cats;
   assert.deepEqual(tripCats(trip), was);
   trip.items = [];
-  assert.deepEqual(tripCats(trip), TRIP_CATEGORIES, 'and with no lines either, the old four');
+  assert.deepEqual(tripCats(trip), [],
+    'and with no lines either, no headings: a heading arrives with what it heads');
 });
 
 test('a heading is not added twice, whatever the case', () => {
@@ -185,46 +207,62 @@ test('the last standard heading will not be removed', () => {
   assert.equal(packListOf(s).length, 1);
 });
 
-test('a trip is built from the headings the standard list has now', () => {
-  const s = createInitialState(TUE, 'run');
-  const gid = addPackCat(s, 'Papers');
-  assert.ok(gid);
-  packListOf(s).find((g) => g.id === gid)?.items.push({ id: 'p1', text: 'Passport' });
-  const [first] = packListOf(s);
-  removePackCat(s, first.id);
-  const items = buildTripItems(s, 'weekend');
-  assert.ok(items.some((x) => x.cat === 'Papers' && x.text === 'Passport'));
-  assert.ok(!items.some((x) => x.cat === first.name), 'and not the one taken away');
+test('what the standing list offers a trip is every line, with what it has marked', () => {
+  const { s, id } = emptyTrip('race');
+  const rows = packImportRows(s, id);
+  assert.deepEqual(rows.slice(0, packGroupsOf(s).length).map((g) => g.name),
+    packGroupsOf(s).map((g) => g.name));
+  assert.ok(rows.every((g) => g.items.every((x) => !x.had)), 'an empty trip has none of it');
+
+  // The kind of trip no longer puts anything on a trip by itself, so its own
+  // bits are offered here or they are no use to anybody.
+  const extras = rows[rows.length - 1];
+  assert.equal(extras.name, 'Race trip extras');
+  assert.ok(extras.items.some((x) => x.text === 'Collect race number'));
 });
 
-test('a trip starts with the whole list and nothing chosen', () => {
-  // The point of the whole thing: everything you own is on every trip, and
-  // which of it you are taking is this trip's question.
-  const { s } = withTrip();
-  const trip = s.trips[0];
-  const standard = packGroupsOf(s).reduce((a, g) => a + g.items.length, 0);
-  assert.ok(trip.items.length >= standard, 'the lot came in');
-  const fromList = trip.items.filter((x) => !x.need);
-  assert.equal(fromList.length, standard, 'and none of it is chosen');
-  assert.deepEqual(packCounts(trip), { need: trip.items.length - standard, done: 0 });
+test('a line already on the trip says so and cannot come twice', () => {
+  const { s, id } = emptyTrip();
+  packBring(s, id, [{ cat: 'Flights', text: 'Check in online' }]);
+  const row = packImportRows(s, id).find((g) => g.name === 'Flights');
+  assert.equal(row?.items.find((x) => x.text === 'Check in online')?.had, true);
+  assert.equal(packBring(s, id, [{ cat: 'Flights', text: 'check in ONLINE' }]), 0);
+  assert.equal(s.trips[0].items.length, 1);
 });
 
-test('the kind of trip pre-ticks its own bits and nothing else', () => {
-  const { s } = withTrip('race');
-  const chosen = packNeeded(s.trips[0]).map((x) => x.text);
-  assert.ok(chosen.includes('Collect race number'), 'picking a race trip says it has one');
-  assert.ok(!chosen.includes('Book outbound'), 'and says nothing about the rest');
+test('what you take off the standing list stops being offered', () => {
+  const { s, id } = emptyTrip();
+  const g = packListOf(s).find((x) => x.name === 'Flights');
+  assert.ok(g);
+  g.items = g.items.filter((x) => x.text !== 'Check in online');
+  const row = packImportRows(s, id).find((x) => x.name === 'Flights');
+  assert.ok(!row?.items.some((x) => x.text === 'Check in online'));
+});
+
+test('bringing in refuses nothing-at-all, and a trip that is not there', () => {
+  const { s, id } = emptyTrip();
+  assert.equal(packBring(s, id, [{ cat: '  ', text: 'Socks' }]), 0);
+  assert.equal(packBring(s, id, [{ cat: 'Clothes', text: '   ' }]), 0);
+  assert.equal(packBring(s, 'nope', [{ cat: 'Clothes', text: 'Socks' }]), 0);
+  assert.deepEqual(packImportRows(s, 'nope'), []);
+  assert.deepEqual(s.trips[0].items, []);
+});
+
+test('how many is cut to a label-sized answer on the way in, too', () => {
+  const { s, id } = emptyTrip();
+  packBring(s, id, [{ cat: 'Clothes', text: 'Socks', qty: true, amount: 'x'.repeat(50) }]);
+  assert.equal(s.trips[0].items[0].amount?.length, 12);
 });
 
 test('a line that asks how many says so on the trip too', () => {
-  // Copied onto the trip, so changing the standing list later cannot leave a
-  // trip holding an amount for something that has stopped asking.
-  const s = createInitialState(TUE, 'run');
-  const list = packListOf(s);
-  const asks = list.flatMap((g) => g.items).find((x) => x.qty);
+  // Copied onto the trip as it comes in, so changing the standing list later
+  // cannot leave a trip holding an amount for something that has stopped
+  // asking for one.
+  const { s, id } = emptyTrip();
+  const asks = packListOf(s).flatMap((g) => g.items).find((x) => x.qty);
   assert.ok(asks, 'the built-in list has some');
-  const items = buildTripItems(s, 'weekend');
-  assert.equal(items.find((x) => x.text === asks.text)?.qty, true);
+  packBring(s, id, allOfIt(s));
+  assert.equal(s.trips[0].items.find((x) => x.text === asks.text)?.qty, true);
 });
 
 test('choosing a line can carry how many, and dropping it clears everything', () => {
@@ -274,26 +312,25 @@ test('packing is what you chose, in the order the headings are in', () => {
   assert.deepEqual(packCounts(trip), { need: 2, done: 1 });
 });
 
-test('what you add to the standing list afterwards can be caught up', () => {
+test('what you add to the standing list afterwards can be brought in later', () => {
   const { s, id } = withTrip();
-  assert.equal(packNew(s, id), 0, 'the trip began with the lot, so nothing is new');
+  const rows = () => packImportRows(s, id).flatMap((g) => g.items).filter((x) => !x.had);
+  assert.deepEqual(rows(), [], 'the trip already has the lot, so there is nothing left to take');
 
   const gid = addPackCat(s, 'Papers');
   assert.ok(gid);
   packListOf(s).find((g) => g.id === gid)?.items
     .push({ id: 'p1', text: 'Passport' }, { id: 'p2', text: 'Insurance', qty: true });
-  assert.equal(packNew(s, id), 2);
+  assert.deepEqual(rows().map((x) => x.text), ['Passport', 'Insurance']);
 
-  assert.equal(packCatchUp(s, id), 2);
-  assert.equal(packNew(s, id), 0, 'and nothing the second time');
+  assert.equal(packBring(s, id, [{ cat: 'Papers', text: 'Passport' }]), 1);
+  assert.deepEqual(rows().map((x) => x.text), ['Insurance'], 'and only what you took');
   const trip = s.trips[0];
   assert.ok(tripCats(trip).includes('Papers'), 'with the heading it needed');
-  const brought = trip.items.filter((x) => x.cat === 'Papers');
-  assert.deepEqual(brought.map((x) => x.need), [false, false], 'unchosen, as the rest was');
-  assert.equal(brought.find((x) => x.text === 'Insurance')?.qty, true);
+  assert.equal(trip.items.find((x) => x.text === 'Passport')?.need, true);
 });
 
-test('catching up never disturbs what you chose or wrote', () => {
+test('bringing more in never disturbs what you packed or wrote', () => {
   const { s, id } = withTrip();
   const trip = s.trips[0];
   pickPackItem(trip, trip.items[0].id, true, '2');
@@ -303,7 +340,7 @@ test('catching up never disturbs what you chose or wrote', () => {
 
   const gid = addPackCat(s, 'Papers');
   packListOf(s).find((g) => g.id === gid)?.items.push({ id: 'p1', text: 'Passport' });
-  packCatchUp(s, id);
+  packBring(s, id, [{ cat: 'Papers', text: 'Passport' }]);
 
   for (const had of kept) {
     assert.deepEqual(s.trips[0].items.find((x) => x.id === had.id), had, had.text);
@@ -350,14 +387,15 @@ test('a list stored empty is given the standard one back', () => {
   assert.ok(packGroupsOf(s).length > 0, 'and reading it answers from the defaults meanwhile');
 });
 
-test('asking what is new on the standing list does not write anything down', () => {
-  // It is asked while the page is being drawn, and a function that creates
+test('asking what the standing list offers does not write anything down', () => {
+  // It is asked while the sheet is being drawn, and a function that creates
   // the thing it is asked about creates it where nobody is listening: the
   // screen does not redraw and the disk never hears about it.
-  const { s, id } = withTrip();
+  const { s, id } = emptyTrip();
   s.packList = undefined;
   const before = JSON.stringify(s);
-  assert.equal(packNew(s, id), 0);
+  const rows = packImportRows(s, id);
+  assert.ok(rows.length > 0, 'and it still answers, from the defaults');
   assert.equal(s.packList, undefined, 'nothing was stored');
   assert.equal(JSON.stringify(s), before, 'nothing at all changed');
 });
@@ -411,22 +449,43 @@ test('everything on a trip made before there was a choice is being taken', () =>
   assert.deepEqual(packCounts(out.trips[0]), { need: 2, done: 1 });
 });
 
-test('an amount left on a line nobody is taking is cleared on the way in', () => {
+test('a line nobody was taking is not on the trip at all', () => {
+  // One build copied the whole standing list onto every trip to be ticked
+  // through. Those lines were never chosen, so they go, and the headings left
+  // with nothing under them go with them.
   const s = createInitialState(TUE, 'run');
   const stored = JSON.parse(JSON.stringify(s)) as Record<string, unknown>;
   stored.trips = [{
     id: 'tr1', name: 'Lisbon', tplId: 'holiday', start: '2026-10-23', end: '2026-10-27',
+    cats: ['Clothes', 'Tech'],
     items: [
       { id: 'c1', cat: 'Clothes', text: 'Socks', done: false, need: false, amount: '5' },
       { id: 'c2', cat: 'Clothes', text: 'Shirts', done: false, need: true, amount: '  3  ' },
       { id: 'c3', cat: 'Clothes', text: 'Shorts', done: false, need: true, amount: 7 },
+      { id: 'c4', cat: 'Tech', text: 'Charger', done: false, need: false },
     ],
   }];
 
   const out = migrate(stored as Partial<AppState>);
   assert.ok(out);
-  const [socks, shirts, shorts] = out.trips[0].items;
-  assert.equal(socks.amount, undefined, 'not being taken, so there is nothing to count');
-  assert.equal(shirts.amount, '3', 'tidied');
-  assert.equal(shorts.amount, undefined, 'and a number that is not text is not an answer');
+  const trip = out.trips[0];
+  assert.deepEqual(trip.items.map((x) => x.id), ['c2', 'c3'], 'only what was being taken');
+  assert.equal(trip.items[0].amount, '3', 'tidied');
+  assert.equal(trip.items[1].amount, undefined, 'and a number that is not text is no answer');
+  assert.deepEqual(trip.cats, ['Clothes'], 'and a heading with nothing left under it goes');
+});
+
+test('a trip whose lines all went keeps no headings either', () => {
+  const s = createInitialState(TUE, 'run');
+  const stored = JSON.parse(JSON.stringify(s)) as Record<string, unknown>;
+  stored.trips = [{
+    id: 'tr1', name: 'Lisbon', tplId: 'holiday', start: '2026-10-23', end: '2026-10-27',
+    cats: ['Clothes'],
+    items: [{ id: 'c1', cat: 'Clothes', text: 'Socks', done: false, need: false }],
+  }];
+  const out = migrate(stored as Partial<AppState>);
+  assert.ok(out);
+  assert.deepEqual(out.trips[0].items, []);
+  assert.equal(out.trips[0].cats, undefined);
+  assert.deepEqual(tripCats(out.trips[0]), []);
 });

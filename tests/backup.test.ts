@@ -38,7 +38,6 @@ function lived() {
     items: [
       { id: 'c1', cat: 'Flights', text: 'Book outbound', done: true, need: true },
       { id: 'c2', cat: 'Clothes', text: 'Socks', done: false, need: true, qty: true, amount: '5' },
-      { id: 'c3', cat: 'Clothes', text: 'Something smart', done: false, need: false },
     ] }];
   s.events = [{ id: 'e1', name: 'Manchester Half', date: '2026-10-11', source: 'calendar' }];
   ensureWeek(s, '2026-09-21');

@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createInitialState, migrate } from '../src/domain/state';
 import {
-  buildTripItems, ensureWeek, marksOn, mergeTemplateInto, missingRegulars, mostBought,
+  ensureWeek, marksOn, mergeTemplateInto, missingRegulars, mostBought,
   placeInGroups, resetShopFromTemplate, shopCounts, shopListFor, groupedOrder, shopTemplateOf,
-  packListOf, shoppingList, templateOffer,
+  packBring, packImportRows, packListOf, shoppingList, templateOffer,
 } from '../src/domain/week';
 import { TRIP_CATEGORIES } from '../src/domain/catalogue';
 import type { AppState, ShopGroup } from '../src/domain/types';
@@ -130,33 +130,25 @@ test('the standard packing list starts from the built-in one', () => {
   assert.ok(list.some((g) => g.items.some((x) => x.qty)), 'and some of it asks how many');
 });
 
-test('a trip is built from your list plus what that kind adds', () => {
+test('what a trip is offered is your list, plus what that kind of trip adds', () => {
   const s = fresh();
   packListOf(s).find((g) => g.name === 'Flights')?.items.push({ id: 'x1', text: 'Seat booked' });
-  const items = buildTripItems(s, 'race');
-  const flights = items.filter((x) => x.cat === 'Flights');
-  assert.ok(flights.some((x) => x.text === 'Seat booked'), 'yours');
-  assert.ok(flights.some((x) => x.text === 'Race kit in hand luggage — never the hold'),
-    'and the kind’s');
+  s.trips = [{ id: 'tr', name: 'Lisbon', tplId: 'race', start: '2026-10-02', end: '2026-10-05',
+    items: [] }];
+  const rows = packImportRows(s, 'tr');
+  assert.ok(rows.find((g) => g.name === 'Flights')?.items.some((x) => x.text === 'Seat booked'),
+    'yours');
+  assert.ok(rows.find((g) => g.name === 'Race trip extras')?.items
+    .some((x) => x.text === 'Race kit in hand luggage — never the hold'), 'and the kind’s');
 });
 
-test('a line in both your list and the kind is one line, and the kind ticks it', () => {
+test('nothing is on a new trip until it is brought in', () => {
   const s = fresh();
-  packListOf(s).find((g) => g.name === 'Flights')?.items
-    .push({ id: 'x1', text: 'Race kit in hand luggage — never the hold' });
-  const flights = buildTripItems(s, 'race').filter((x) => x.cat === 'Flights');
-  const dupes = flights.filter((x) => x.text.startsWith('Race kit'));
-  assert.equal(dupes.length, 1);
-  assert.equal(dupes[0].need, true, 'picking a race trip says this trip has it');
-});
-
-test('removing something from the standard list keeps it off new trips', () => {
-  const s = fresh();
-  const g = packListOf(s).find((x) => x.name === 'Flights');
-  assert.ok(g);
-  g.items = g.items.filter((x) => x.text !== 'Check in online');
-  const texts = buildTripItems(s, 'weekend').map((x) => x.text);
-  assert.ok(!texts.includes('Check in online'));
+  s.trips = [{ id: 'tr', name: 'Lisbon', tplId: 'race', start: '2026-10-02', end: '2026-10-05',
+    items: [] }];
+  assert.deepEqual(s.trips[0].items, []);
+  assert.equal(packBring(s, 'tr', [{ cat: 'Flights', text: 'Check in online' }]), 1);
+  assert.deepEqual(s.trips[0].items.map((x) => x.text), ['Check in online']);
 });
 
 test('a day inside a trip is marked, and so is the day a countdown lands on', () => {
